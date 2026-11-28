@@ -13,6 +13,7 @@
       <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="7" fill="var(--accent)"/><path d="M12 6v8m0 0-3.2-3.2M12 14l3.2-3.2M7.5 17.5h9" fill="none" stroke="var(--ink)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <span class="name">yt-dlp Python UI</span><span class="ver" id="ver"></span><span class="beta" id="beta" hidden>Beta</span>
     </div>
+    <button class="wbtn gear" id="gear" type="button" data-i18n-aria="settings.open" data-i18n-title="settings.open" aria-label="設定" title="設定"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></button>
     <div class="langbox"><svg class="globe" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><ellipse cx="8" cy="8" rx="3" ry="6.5"/><path d="M1.5 8h13M2.9 4.8h10.2M2.9 11.2h10.2"/></svg><select class="langsel" id="lang" data-i18n-aria="aria.language" aria-label="語言"></select><span class="tri" aria-hidden="true"></span></div>
     <div class="seg" id="seg" role="group" data-i18n-aria="aria.theme" aria-label="主題"><i></i>
       <button aria-pressed="false">Light</button><button aria-pressed="true">System</button><button aria-pressed="false">Dark</button>
@@ -28,12 +29,12 @@
     <main class="card">
       <label class="t" for="url" data-i18n="url.label">網址</label>
       <div class="line">
-        <div class="wrap"><input class="field" id="url" data-i18n-ph="url.placeholder" placeholder="貼上影片或播放清單網址，按 Enter 開始" autocomplete="off"><button class="clr" id="urlclr" type="button" data-i18n-aria="url.clear" aria-label="清除網址"><svg viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8"/></svg></button></div>
+        <div class="wrap"><input class="field" id="url" data-i18n-ph="url.placeholder" placeholder="貼上影片或播放清單網址，按 Enter 開始" autocomplete="off"><button class="clr" id="urlclr" type="button" data-i18n-aria="url.clear" aria-label="清除網址"><svg viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8"/></svg></button><button class="clr clip" id="urlclip" type="button" data-i18n-aria="clip.url.tip" data-i18n-title="clip.url.tip" aria-label="貼上剪貼簿的網址" title="貼上剪貼簿的網址"><svg viewBox="0 0 14 14"><rect x="2.5" y="3" width="9" height="9.5" rx="1.6"/><rect x="5" y="1.2" width="4" height="3" rx="1"/></svg></button></div>
         <button class="btn" id="batch" type="button" data-i18n="batch.btn">匯入批次下載</button>
       </div>
       <div class="mt"><label class="t" for="ckf" data-i18n="cookiefile.label">Cookie 檔</label>
         <div class="line">
-          <div class="wrap"><input class="field" id="ckf" data-i18n-ph="cookiefile.placeholder" placeholder="尚未匯入（優先於瀏覽器 Cookie，路徑不會被記住）" readonly><button class="clr" id="ckclr" type="button" data-i18n-aria="cookiefile.clear" aria-label="清除 Cookie 檔"><svg viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8"/></svg></button></div>
+          <div class="wrap"><input class="field" id="ckf" data-i18n-ph="cookiefile.placeholder" placeholder="尚未匯入（優先於瀏覽器 Cookie，路徑不會被記住）" readonly><button class="clr" id="ckclr" type="button" data-i18n-aria="cookiefile.clear" aria-label="清除 Cookie 檔"><svg viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8"/></svg></button><button class="clr clip" id="ckclip" type="button" data-i18n-aria="clip.cookie.tip" data-i18n-title="clip.cookie.tip" aria-label="匯入剪貼簿裡的 Cookies 檔路徑" title="匯入剪貼簿裡的 Cookies 檔路徑"><svg viewBox="0 0 14 14"><rect x="2.5" y="3" width="9" height="9.5" rx="1.6"/><rect x="5" y="1.2" width="4" height="3" rx="1"/></svg></button></div>
           <button class="btn" id="ckpick" type="button" data-i18n="cookiefile.pick">匯入 Cookies.txt</button>
         </div></div>
       <div class="row mt">
@@ -94,8 +95,9 @@
 
 <div class="ov" id="ov" aria-hidden="true"><div class="dlg" id="dlg" role="dialog" aria-modal="true" aria-labelledby="mt">
   <button class="wbtn x" id="mx" type="button" data-i18n-aria="aria.closedlg" aria-label="關閉視窗"><svg viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8"/></svg></button>
-  <h3 id="mt"></h3><p id="mb"></p><pre class="code" id="mc" hidden></pre><p class="sub" id="mn" hidden></p><div id="mnode"></div><input class="field" id="mi" hidden autocomplete="off"><div class="mbtns" id="mbtns"></div>
+  <h3 id="mt"></h3><p id="mb"></p><pre class="code" id="mc" hidden></pre><div class="md" id="mmd" hidden></div><p class="sub" id="mn" hidden></p><div id="mnode"></div><input class="field" id="mi" hidden autocomplete="off"><div class="mbtns" id="mbtns"></div>
 </div></div>
+<div class="dropzone" id="dropzone" aria-hidden="true"><span data-i18n="drop.hint">放開滑鼠以匯入網址、批次清單或 Cookies</span></div>
 <div class="toast" id="toast" role="status"></div>
 
 <script src="app.js"></script>

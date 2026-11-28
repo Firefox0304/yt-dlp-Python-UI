@@ -176,6 +176,16 @@ def reveal_in_file_manager(path):
         return False
 
 
+def is_inside(base, path):
+    """path 是否在 base 資料夾之內（含 base 本身）。不同磁碟機或無法比較時視為在外面。"""
+    try:
+        base_abs = os.path.normcase(os.path.abspath(base))
+        path_abs = os.path.normcase(os.path.abspath(path))
+        return os.path.commonpath([base_abs, path_abs]) == base_abs
+    except ValueError:
+        return False
+
+
 def atomic_write_json(path, data, **dump_kwargs):
     """先寫入暫存檔再 os.replace()，程式中途被關閉也不會留下半個 JSON。"""
     directory = os.path.dirname(os.path.abspath(path))

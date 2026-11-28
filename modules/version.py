@@ -1,3 +1,3 @@
 # modules/version.py
 APP_NAME = "yt-dlp-python-UI"
-APP_VERSION = "7.2.2"
+APP_VERSION = "7.3.1"

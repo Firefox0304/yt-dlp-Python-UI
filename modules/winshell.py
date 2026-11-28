@@ -37,6 +37,13 @@ _SC_MINIMIZE = 0xF020
 _GWLP_WNDPROC = -4
 _NATIVE_PROBE_PX = 6  # 原生移動：游標移動超過幾像素、視窗卻 _NATIVE_PROBE_SECONDS 內沒動，就判定原生移動沒生效
 _NATIVE_PROBE_SECONDS = 0.15
+_FLASHW_TRAY = 0x2  # 閃爍工作列按鈕
+_FLASHW_TIMERNOFG = 0xC  # 持續閃爍，直到視窗回到最上層為止
+
+
+class _FlashInfo(ctypes.Structure):  # FLASHWINFO
+    _fields_ = [("cbSize", ctypes.c_uint), ("hwnd", ctypes.c_void_p), ("dwFlags", ctypes.c_uint),
+                ("uCount", ctypes.c_uint), ("dwTimeout", ctypes.c_uint)]
 
 _user32_private = None
 _dwm_flush_fn = None
@@ -87,6 +94,12 @@ def _user32():
         u.PostMessageW.restype = wintypes.BOOL
         u.GetAsyncKeyState.argtypes = [ctypes.c_int]
         u.GetAsyncKeyState.restype = ctypes.c_short
+        u.GetForegroundWindow.argtypes = []
+        u.GetForegroundWindow.restype = ctypes.c_void_p
+        u.IsIconic.argtypes = [wintypes.HWND]
+        u.IsIconic.restype = wintypes.BOOL
+        u.FlashWindowEx.argtypes = [ctypes.POINTER(_FlashInfo)]
+        u.FlashWindowEx.restype = wintypes.BOOL
         _user32_private = u
     return _user32_private
 
@@ -168,6 +181,25 @@ class WindowMixin:
     def _hwnd(self):
         handle = getattr(getattr(self._window, "native", None), "Handle", None)
         return int(handle.ToInt64()) if handle is not None else 0
+
+    def _flash_taskbar(self):
+        """下載結束時閃爍工作列按鈕，直到使用者切回這個視窗。
+
+        視窗正在最上層（使用者正看著）時不閃。任何失敗都只寫除錯日誌，不能影響下載結果。
+        """
+        try:
+            hwnd = self._hwnd()
+            if not hwnd:
+                return False
+            user32 = _user32()
+            if user32.GetForegroundWindow() == hwnd and not user32.IsIconic(hwnd):
+                return False
+            info = _FlashInfo(ctypes.sizeof(_FlashInfo), hwnd, _FLASHW_TRAY | _FLASHW_TIMERNOFG, 0, 0)
+            user32.FlashWindowEx(ctypes.byref(info))
+            return True
+        except Exception as exc:  # noqa: BLE001
+            LOG.debug("flash taskbar failed: %s", exc)
+            return False
 
     def _apply_min_style(self, hwnd):
         """確保視窗有「最小化框」與系統選單樣式（沒有標題列樣式，畫面不變）。樣式被改回去時會補上。"""

@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlparse
 
 from modules import engine as engine_mod
 from modules import logger, utils
-from modules.progress import PROGRESS_TEMPLATE, parse_progress_line
+from modules.progress import PROGRESS_TEMPLATE, StreamTracker, parse_progress_line
 from modules.urls import extract_url
 from modules.i18n import t
 
@@ -395,12 +395,16 @@ def classify_error(lines, rc):
         return "rate_limit", _msg("rate_limit")
     if "failed to decrypt with dpapi" in low:
         return "cookie_dpapi", _msg("cookie_dpapi")
+    # 登入／機器人檢查要排在 Cookie 之前：yt-dlp 在這類訊息結尾會附上
+    # 「Use --cookies-from-browser or --cookies for the authentication」，
+    # 若先比對 Cookie 字樣，就會被誤判成「Cookie 讀取失敗」，引導使用者做錯的事。
+    if ("sign in to confirm" in low or "login required" in low or "private video" in low\
+            or "confirm your age" in low or "not a bot" in low or "for the authentication" in low\
+            or "logged in" in low):
+        return "login", _msg("login")
     if ("cookies-from-browser" in low or "cookie database" in low or "could not copy" in low
             or "cookies.txt" in low or "cookie" in low):
         return "cookie", _msg("cookie")
-    if ("sign in to confirm" in low or "login required" in low or "private video" in low
-            or "confirm your age" in low or "not a bot" in low):
-        return "login", _msg("login")
     if "requested format is not available" in low:
         if "javascript runtime" in full_low or "js runtime" in full_low:
             return "js_runtime", _msg("js_runtime")
@@ -493,17 +497,21 @@ def terminate_all_downloads():
 # --------------------------------------------------------------------------- #
 
 def run_download(base_dir, items, outdir, opts, progress_callback=None, log_callback=None,
-                 item_started=None, item_finished=None, finished_callback=None):
+                 item_started=None, item_finished=None, finished_callback=None, controller=None):
     """在背景執行緒依序下載 items（DownloadItem 清單）。
 
     Callbacks（都在背景執行緒呼叫，UI 端請自行切回主執行緒）：
-      progress_callback(fraction | None, text)   進度條；fraction 為 0~1 的整體進度
+      progress_callback(fraction | None, text, stream)   進度條；fraction 為 0~1 的整體進度；
+                                                         stream 是 progress.StreamState（影片／音訊分段用），沒有時為 None
       log_callback(text)                           一般日誌行
       item_started(index, total, item)
-      item_finished(index, total, item, success, message, files)
+      item_finished(index, total, item, success, message, files, code)   code：結果代碼，取消時為 "cancelled"
       finished_callback(DownloadResult)
+
+    controller：可以先建立好 DownloadController 再傳進來。呼叫端要在背景執行緒啟動「之前」就記下它，
+    否則工作很快失敗時（例如輸出資料夾無法建立），finished_callback 可能比呼叫端記下 controller 還早執行。
     """
-    controller = DownloadController()
+    controller = controller or DownloadController()
     thread = threading.Thread(
         target=_download_worker,
         args=(base_dir, list(items), outdir, opts, controller, progress_callback, log_callback,
@@ -552,7 +560,7 @@ def _download_worker(base_dir, items, outdir, opts, controller, progress_cb, log
                     base_dir, eng, item, outdir, opts, controller, index, total, progress_cb, log_cb)
             except OSError as exc:
                 ok, message, code, files = False, t("dl.msg.mkdir", error=exc), "mkdir_failed", []
-            item_finished(index, total, item, ok, message, files)
+            item_finished(index, total, item, ok, message, files, code)
             result.files.extend(f for f in files if f not in result.files)
             if ok:
                 result.succeeded += 1
@@ -609,6 +617,7 @@ def _run_single(base_dir, eng, item, outdir, opts, controller, index, total, pro
     prefix = f"[{index}/{total}] " if total > 1 else ""
     output = deque(maxlen=400)
     files = []
+    tracker = StreamTracker()  # 影片＋音訊兩條串流合成一條進度
 
     try:
         proc = subprocess.Popen(
@@ -631,10 +640,13 @@ def _run_single(base_dir, eng, item, outdir, opts, controller, index, total, pro
             info = parse_progress_line(line)
             if info is not None:
                 if info.percent is None:
-                    progress_cb(None, prefix + line)  # 例如 N/A%，只更新文字
+                    progress_cb(None, prefix + line, None)  # 例如 N/A%，只更新文字
                 else:
-                    progress_cb((index - 1 + info.percent / 100.0) / total, prefix + line)
+                    state = tracker.update(info)
+                    if state is not None:  # None：不是預計的串流（字幕、縮圖…），不動進度條
+                        progress_cb((index - 1 + state.fraction) / total, prefix + line, state)
             else:
+                tracker.feed_log(line)
                 path = extract_output_path(line)
                 if path:
                     _record_output_file(files, line, path)

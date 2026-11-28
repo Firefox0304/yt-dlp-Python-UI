@@ -1,6 +1,7 @@
 # modules/history.py
 import json
 import os
+import shutil
 import threading
 from datetime import datetime
 
@@ -14,18 +15,39 @@ def _path(base_dir):
     return os.path.join(base_dir, "config", "history.json")
 
 
-def _read(base_dir):
+def _read(base_dir, for_update=False):
+    """讀歷史紀錄。for_update=True 是「讀出來之後要寫回去」（add）：
+
+    - 檔案壞掉（不是合法 JSON、最外層不是清單）：先備份成 history.json.bak 再當成空的，
+      否則接下來的寫入會把整份舊紀錄蓋掉，而且完全沒有備份。
+    - 檔案存在但暫時讀不到（被防毒軟體鎖住、權限問題）：直接丟出 OSError，不要當成空的去覆蓋。
+    只是要顯示（load）時，上面兩種情況都回傳空清單，不改動檔案。
+    """
+    path = _path(base_dir)
     try:
-        with open(_path(base_dir), "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             items = json.load(f)
-        return items if isinstance(items, list) else []
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+    except FileNotFoundError:
         return []
+    except ValueError:  # JSONDecodeError、UnicodeDecodeError
+        items = None
+    except OSError:
+        if for_update:
+            raise
+        return []
+    if not isinstance(items, list):
+        if for_update:
+            try:
+                shutil.copy2(path, path + ".bak")
+            except OSError:
+                pass
+        return []
+    return [item for item in items if isinstance(item, dict)]  # 混進非物件的項目時略過，免得顯示時出錯
 
 
 def add(base_dir, url, output_dir, fmt, quality, success, message, files=None, title=""):
     with _lock:
-        items = _read(base_dir)
+        items = _read(base_dir, for_update=True)
         items.append({
             "time": datetime.now().isoformat(timespec="seconds"),
             "url": url,

@@ -206,8 +206,24 @@ def fetch_release(open_url=None):
     size = assets[zip_name].get("size")
     if isinstance(size, int) and size > MAX_ZIP_BYTES:
         raise UpdateError("too_big")
-    return {"version": version, "notes": str(data.get("body") or "")[:NOTES_LIMIT], "zip_name": zip_name,
+    return {"version": version, "notes": trim_notes(data.get("body")), "zip_name": zip_name,
             "zip_url": zip_url, "sha_url": sha_url, "zip_size": size if isinstance(size, int) else 0}
+
+
+def trim_notes(text, limit=NOTES_LIMIT):
+    """更新說明太長時截短。更新說明是 Markdown，所以盡量在換行處截斷，
+    並補上沒有結束的程式碼區塊，避免畫面上整段被當成程式碼。"""
+    text = str(text or "")
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    newline = cut.rfind("\n")
+    if newline >= limit // 2:
+        cut = cut[:newline]
+    cut = cut.rstrip()
+    if cut.count("```") % 2:
+        cut += "\n```"
+    return cut
 
 
 def download_file(url, dest, max_bytes, on_progress=None, open_url=None):

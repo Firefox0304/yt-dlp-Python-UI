@@ -14,8 +14,8 @@ import threading
 import time
 import webbrowser
 
-from modules import (check, config_manager, diagnostics, downloader, history, i18n, logger, selfupdate, update_summary,
-                     updater, utils)
+from modules import (check, clipboard, config_manager, diagnostics, downloader, dropimport, history, i18n, logger,
+                     selfupdate, update_summary, updater, utils)
 from modules import engine as engine_mod
 from modules.i18n import t
 from modules.progress import parse_progress_line
@@ -28,8 +28,15 @@ LOG = logger.get()
 THEMES = ("Light", "System", "Dark")
 # yt-dlp 在每支影片開始下載時會輸出的訊息：播放清單的「第 N 支」，以及每支影片的「Downloading N format(s)」
 _VIDEO_START_RE = re.compile(r"^\[(?:download\] Downloading item \d+ of \d+|info\] .+: Downloading \d+ format\(s\))")
-HISTORY_VIEW_COUNT = 50
+_PLAYLIST_ITEM_RE = re.compile(r"^\[download\] Downloading item (\d+) of (\d+)")  # 播放清單的「第 N 支，共 M 支」
 PROGRESS_INTERVAL = 0.1  # 進度事件最多每 0.1 秒送一次，避免塞滿網頁
+
+def _as_bool(value):
+    """設定檔可能被手動改成 "false" 之類的文字，不能直接 bool()（非空字串都是 True）。"""
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "0", "false", "no", "off", "none", "null")
+    return bool(value)
+
 
 # 會存進 settings.json 的布林／文字設定：網頁欄位名 → (設定檔鍵, 轉換函式)
 _SETTING_FIELDS = {
@@ -47,6 +54,7 @@ _SETTING_FIELDS = {
     "sub_langs": ("subtitle_langs", lambda v: str(v).strip() or downloader.DEFAULT_SUBTITLE_LANGS),
     "open_file": ("open_file_after_download", bool),
     "open_folder": ("open_folder_after_download", bool),
+    "clipboard_hint": ("clipboard_hint", _as_bool),  # 設定頁面的「自動剪貼簿偵測」；重新啟動後才生效
 }
 
 
@@ -60,6 +68,7 @@ class Api(WindowMixin):
     # 注意：pywebview 會把公開屬性都曝露給網頁，所以內部狀態一律用底線開頭，只留要給網頁呼叫的方法公開。
     def __init__(self, base_dir, cfg, config_path):
         self._base_dir = base_dir
+        self._file_drop_ok = False
         self._cfg = cfg
         self._config_path = config_path
         self._window = None
@@ -97,8 +106,20 @@ class Api(WindowMixin):
         return path
 
     def _resolve_dir(self, stored):
-        stored = (stored or "Download").strip()
+        stored = (stored or config_manager.DEFAULT_DOWNLOAD_DIR).strip()
         return stored if os.path.isabs(stored) else os.path.normpath(os.path.join(self._base_dir, stored))
+
+    def _paths(self):
+        """download_path 的 [預設資料夾, 變更值]（讀設定檔時已整理過，這裡再保險一次）。"""
+        paths = config_manager.normalize_download_path(self._cfg.get("download_path"))
+        self._cfg["download_path"] = paths
+        return paths
+
+    def _default_dir(self):
+        return self._resolve_dir(self._paths()[0])
+
+    def _current_dir(self):
+        return self._resolve_dir(self._paths()[1])
 
     def get_state(self):
         cfg = self._cfg
@@ -110,8 +131,9 @@ class Api(WindowMixin):
             "language": i18n.normalize_setting(cfg.get("language")),
             "lang": i18n.current(),
             "strings": i18n.bundle(),
-            "outdir": self._resolve_dir(cfg.get("download_path")),
-            "default_dir": os.path.join(self._base_dir, "Download"),
+            "outdir": self._current_dir(),
+            "default_dir": self._default_dir(),
+            "file_drop": self._file_drop_ok,  # 這個 pywebview 版本能不能取得拖進來的檔案路徑
         }
         defaults = config_manager.DEFAULT_CONFIG
         for field, (key, convert) in _SETTING_FIELDS.items():
@@ -133,8 +155,10 @@ class Api(WindowMixin):
         for key, value in (data or {}).items():
             if key == "appearance":
                 self._cfg["appearance"] = value if value in THEMES else "System"
-            elif key == "outdir":
-                self._cfg["download_path"] = self._stored_path(str(value))
+            elif key == "outdir":  # 變更值：主畫面目前記住的資料夾
+                self._cfg["download_path"] = [self._paths()[0], self._stored_path(str(value))]
+            elif key == "default_dir":  # 預設值：設定頁面的「預設下載資料夾」
+                self._cfg["download_path"] = [self._stored_path(str(value)), self._paths()[1]]
             elif key in _SETTING_FIELDS:
                 cfg_key, convert = _SETTING_FIELDS[key]
                 self._cfg[cfg_key] = convert(value)
@@ -145,11 +169,22 @@ class Api(WindowMixin):
         return True
 
     # ----------------------------------------------------------- 檔案對話框
-    def choose_folder(self):
+    def choose_folder(self, which="current"):
+        """選資料夾。which="default" 從預設資料夾開始找（設定頁面用），其他從目前的資料夾開始找。"""
         import webview
-        result = self._window.create_file_dialog(
-            _dialog_type(webview, "FOLDER"), directory=self._resolve_dir(self._cfg.get("download_path")))
+        start = self._default_dir() if which == "default" else self._current_dir()
+        result = self._window.create_file_dialog(_dialog_type(webview, "FOLDER"), directory=start)
         return result[0] if result else None
+
+    def set_default_dir(self, path):
+        """設定頁面選好預設下載資料夾後呼叫：存進 download_path 的第 1 個值，回傳解析後的完整路徑。"""
+        self.save_settings({"default_dir": str(path)})
+        return self._default_dir()
+
+    def reset_default_dir(self):
+        """設定頁面的「還原」：預設資料夾回到寫死的 Download。"""
+        self.save_settings({"default_dir": config_manager.DEFAULT_DOWNLOAD_DIR})
+        return self._default_dir()
 
     def pick_cookie_file(self):
         import webview
@@ -182,6 +217,43 @@ class Api(WindowMixin):
         if not urls:
             return {"ok": False, "error": t("err.list_empty")}
         return {"ok": True, "path": path, "count": len(urls), "ignored": ignored}
+
+    # ----------------------------------------------------------- 剪貼簿快捷貼上
+    def _clipboard_enabled(self):
+        return _as_bool(self._cfg.get("clipboard_hint", config_manager.DEFAULT_CONFIG["clipboard_hint"]))
+
+    def clipboard_hint(self):
+        """網頁詢問：剪貼簿裡有沒有可以快捷貼上的網址或 Cookies 檔路徑。設定關閉時一律回傳空的。"""
+        if not self._clipboard_enabled():
+            return {"url": "", "cookie": ""}
+        return clipboard.classify(clipboard.read_text_cached())
+
+    def paste_clipboard(self, kind):
+        """按下剪貼簿圖標：重新讀一次剪貼簿再貼上（圖標顯示之後，剪貼簿可能又變了）。kind 是 "url" 或 "cookie"。"""
+        if kind not in ("url", "cookie") or not self._clipboard_enabled():
+            return {"ok": False}
+        value = clipboard.classify(clipboard.read_text()).get(kind, "")
+        if not value:
+            return {"ok": False}
+        return {"ok": True, "value": value, "name": os.path.basename(value) if kind == "cookie" else ""}
+
+    def _import_dropped_file(self, path):
+        """判斷拖進來的檔案是什麼，批次清單順便做一次可用性檢查（和「匯入批次下載」同一套）。"""
+        result = dropimport.classify(path)
+        if result["kind"] == "batch":
+            result["result"] = self._check_batch(result["path"])
+        return result
+
+    def _on_dom_drop(self, event):
+        """pywebview 的 drop 事件：取出拖進來的檔案路徑（只處理第一個），判斷後通知網頁。
+        下載中或有彈窗開著時由網頁決定要不要忽略。"""
+        try:
+            files = (event.get("dataTransfer") or {}).get("files") or []
+            paths = [f.get("pywebviewFullPath") for f in files if isinstance(f, dict) and f.get("pywebviewFullPath")]
+            if paths:
+                self._emit(type="dropped", **self._import_dropped_file(paths[0]))
+        except Exception:  # noqa: BLE001 — 拖放失敗不該影響其他功能
+            LOG.exception("Failed handling dropped file")
 
     # ----------------------------------------------------------- 下載
     def prepare_download(self, payload):
@@ -229,6 +301,17 @@ class Api(WindowMixin):
                 items.append(downloader.DownloadItem(url))
         return items
 
+    def _prepare_outdir(self, outdir):
+        """按下開始時才建立資料夾：在根目錄之內（例如預設的 Download）就建立；
+        在根目錄之外是使用者自己選的資料夾，直接使用、不另外建立。失敗回傳錯誤文字，成功回傳 None。"""
+        if not utils.is_inside(self._base_dir, outdir):
+            return None
+        try:
+            os.makedirs(outdir, exist_ok=True)
+        except OSError as exc:
+            return t("dl.msg.mkdir", error=exc)
+        return None
+
     def start_download(self, payload, decision=None):
         with self._lock:
             if self._controller is not None:
@@ -245,6 +328,9 @@ class Api(WindowMixin):
             items = self._plan_items(target, urls, outdir, decision)
             if not items:
                 return {"ok": False, "error": t("err.only_playlists_skipped")}
+            mkdir_error = self._prepare_outdir(outdir)
+            if mkdir_error:
+                return {"ok": False, "error": mkdir_error}
             cfg = self._cfg
             opts = downloader.DownloadOptions(
                 fmt=(payload.get("fmt") or "mp4").strip(),
@@ -269,14 +355,25 @@ class Api(WindowMixin):
             self._job = {"outdir": outdir, "open_dir": open_dir, "fmt": opts.fmt, "quality": opts.quality,
                          "open_file": bool(payload.get("open_file")),
                          "open_folder": bool(payload.get("open_folder"))}
-            self._controller = downloader.run_download(
-                self._base_dir, items, outdir, opts,
-                progress_callback=self._on_progress, log_callback=self._on_log,
-                item_started=self._on_item_started, item_finished=self._on_item_finished,
-                finished_callback=self._on_finished)
+            # 在背景執行緒啟動「之前」就記下 controller 並通知網頁進入下載中：工作若很快失敗
+            # （例如輸出資料夾無法建立），_on_finished 會比這裡更早執行，先記下才不會把已結束的工作
+            # 當成仍在進行（介面卡在下載中、之後一直回報忙碌）。
+            controller = downloader.DownloadController()
+            self._controller = controller
         self._emit(type="state", busy=True)
         self._emit(type="log", text=t("log.start", target=target, fmt=opts.fmt, quality=opts.quality, outdir=outdir),
                    cls="hl")
+        try:
+            downloader.run_download(
+                self._base_dir, items, outdir, opts, controller=controller,
+                progress_callback=self._on_progress, log_callback=self._on_log,
+                item_started=self._on_item_started, item_finished=self._on_item_finished,
+                finished_callback=self._on_finished)
+        except Exception as exc:  # noqa: BLE001 — 例如無法建立執行緒：要讓介面恢復可操作
+            LOG.exception("Failed to start download")
+            self._controller = None
+            self._emit(type="state", busy=False)
+            return {"ok": False, "error": str(exc)}
         return {"ok": True}
 
     def cancel_download(self):
@@ -286,35 +383,50 @@ class Api(WindowMixin):
             controller.cancel()
         return True
 
-    def _on_progress(self, fraction, text):
+    def _on_progress(self, fraction, text, stream=None):
         now = time.monotonic()
         if now - self._last_progress < PROGRESS_INTERVAL and (fraction is None or fraction < 1):
             return
         self._last_progress = now
         info = parse_progress_line(text)  # 有分片數才表示這是分片下載，-N 才有作用
+        if info is not None and info.percent is not None and info.percent >= 100:
+            frag = None  # 每條串流最後那行 100% 的 FRAG 一律是 NA（實測），不可靠：不拿來判斷能不能分片
+        else:
+            frag = info.fragmented if info else False
+        extra = {}
+        if stream is not None:  # 影片＋音訊兩條串流：網頁用來畫「影片｜音訊」兩半（見 progress.StreamTracker）
+            extra = {"slot": stream.slot, "planned": stream.planned, "spct": round(stream.percent, 1)}
         self._emit(type="progress", pct=None if fraction is None else round(fraction * 100, 1),
-                   speed=info.speed if info else "", eta=info.eta if info else "",
-                   frag=info.fragmented if info else False)
+                   speed=info.speed if info else "", eta=info.eta if info else "", frag=frag, **extra)
 
     def _on_log(self, text):
         if _VIDEO_START_RE.match(text):
             self._emit(type="video_start")  # 通知網頁：新的一支影片開始，下一筆進度要重新判斷能不能分片
+        position = _PLAYLIST_ITEM_RE.match(text)
+        if position:  # 播放清單：狀態文字顯示「第 N / 共 M 支」
+            self._emit(type="video_index", index=int(position.group(1)), total=int(position.group(2)))
         self._emit(type="log", text=text)
 
     def _on_item_started(self, index, total, item):
         self._emit(type="video_start")  # 備援：有些網站不會輸出上面那種訊息
+        # 狀態文字的「第幾支 / 共幾支」：多個網址的批次就用項目順序；單支影片沒有意義，不顯示；
+        # 播放清單項目要等 yt-dlp 輸出「Downloading item N of M」才有數字（見 _on_log），這之前先清掉上一個項目的數字
+        if total > 1 and not item.playlist:
+            self._emit(type="video_index", index=index, total=total)
+        else:
+            self._emit(type="video_index", index=None, total=None)
         if total > 1:
             self._emit(type="log", text=t("log.item_start", index=index, total=total, url=item.url))
         if item.playlist:
             self._emit(type="log", text=t("log.item_playlist", folder=item.folder))
 
-    def _on_item_finished(self, index, total, item, success, message, files):
+    def _on_item_finished(self, index, total, item, success, message, files, code=""):
         if total > 1:
             status = t("hist.ok") if success else t("hist.fail")
             self._emit(type="log", text=t("log.item_result", index=index, total=total, status=status, message=message),
                        cls="ok" if success else "")
-        if message == t("state.cancelled"):
-            return  # 使用者主動取消的項目不計入歷史
+        if code == "cancelled":
+            return  # 使用者主動取消的項目不計入歷史（用結果代碼判斷：訊息是翻譯文字，下載途中切換語言就對不上）
         job = self._job
         try:
             history.add(self._base_dir, item.url, job.get("outdir", ""), job.get("fmt", ""),
@@ -331,6 +443,8 @@ class Api(WindowMixin):
         self._emit(type="done", ok=result.success, cancelled=result.cancelled, message=result.message,
                    code=result.code, failures=failures, more=max(0, len(result.failures) - 3),
                    ffmpeg_url=downloader.FFMPEG_DOWNLOAD_URL if result.code == "ffmpeg" else "")
+        if not result.cancelled:
+            self._flash_taskbar()  # 視窗在背景時閃爍工作列提醒；使用者自己按取消就不用
         if result.succeeded:
             if job.get("open_folder"):
                 utils.open_path(job.get("open_dir") or job.get("outdir", ""))
@@ -358,7 +472,7 @@ class Api(WindowMixin):
         """快速操作「開啟檔案位置」：在檔案總管選取最近一次下載完成的檔案。
         找法：歷史紀錄中最近一筆成功且檔案還在的 → 輸出資料夾裡最新的媒體檔 → 直接開輸出資料夾。
         回傳 {"ok": bool, "mode": "file"|"folder"}；什麼都找不到時 {"ok": False, "missing": True}。"""
-        folder = self._resolve_dir(outdir or self._cfg.get("download_path"))
+        folder = self._resolve_dir(outdir) if outdir else self._current_dir()
         path = history.latest_existing_file(history.load(self._base_dir)) or utils.latest_media_file(folder)
         if path:
             return {"ok": utils.reveal_in_file_manager(path), "mode": "file"}
@@ -410,19 +524,46 @@ class Api(WindowMixin):
         return {"ok": True, "url": url}
 
     # ----------------------------------------------------------- 歷史、說明、診斷、檢查更新
+    @staticmethod
+    def _history_dir(item):
+        """這筆紀錄的檔案所在的資料夾：有檔案就用第一個存在的檔案的資料夾（播放清單是它的子資料夾），
+        沒有就用當時的輸出資料夾；資料夾已經不存在就回傳空字串。"""
+        out = str(item.get("output_dir") or "")
+        for path in item.get("files") or []:
+            path = str(path)
+            if out and not os.path.isabs(path):
+                path = os.path.join(out, path)
+            folder = os.path.dirname(path)
+            if folder and os.path.isdir(folder):
+                return folder
+        return out if out and os.path.isdir(out) else ""
+
     def get_history(self):
         rows = []
-        for item in history.load(self._base_dir)[-HISTORY_VIEW_COUNT:][::-1]:
-            title = history.display_title(item)
+        for item in history.load(self._base_dir)[::-1]:  # 最新的在最上面，全部都給網頁（檔案最多保存 MAX_ITEMS 筆）
             rows.append({
+                "id": str(item.get("time", "")),
                 "time": str(item.get("time", "")).replace("T", "_"),
                 "ok": bool(item.get("success")),
                 "fmt": str(item.get("format") or "").upper() or "-",
                 "quality": str(item.get("quality") or "-"),
-                "title": title if len(title) <= 80 else title[:79] + "…",
+                "fmt_raw": str(item.get("format") or ""),  # 「重新下載」把格式、畫質填回主畫面用
+                "quality_raw": str(item.get("quality") or ""),
+                "title": history.display_title(item),
                 "url": str(item.get("url", "")),
+                "has_dir": bool(self._history_dir(item)),
             })
         return rows
+
+    def open_history_folder(self, record_id, url):
+        """開啟某筆歷史紀錄的資料夾。網頁只能傳「紀錄的識別」（時間與網址），路徑一律由後端依紀錄決定，
+        所以不能藉此開啟任意位置。"""
+        record_id, url = str(record_id or ""), str(url or "")
+        for item in reversed(history.load(self._base_dir)):
+            if str(item.get("time", "")) == record_id and str(item.get("url", "")) == url:
+                folder = self._history_dir(item)
+                return bool(folder and utils.open_path(folder))
+        return False
 
     def clear_history(self):
         history.clear(self._base_dir)
@@ -497,7 +638,7 @@ class Api(WindowMixin):
                  ffmpeg=downloader.find_ffmpeg(self._base_dir) or t("diag.not_found"),
                  webview=webview_version,
                  js=", ".join(js) if js else t("diag.js_none"),
-                 outdir=self._resolve_dir(self._cfg.get("download_path")),
+                 outdir=self._current_dir(),
                  config=self._config_path)
 
     def check_update(self):
@@ -718,7 +859,6 @@ class Api(WindowMixin):
 def main(base_dir):
     import webview
 
-    os.makedirs(os.path.join(base_dir, "Download"), exist_ok=True)
     logger.setup_logging(os.path.join(base_dir, "logs"))
     config_path = os.path.join(base_dir, "config", "settings.json")
     cfg = config_manager.load_or_init(config_path)
@@ -733,6 +873,19 @@ def main(base_dir):
         frameless=True, easy_drag=False, resizable=True)  # 標題列由網頁自己畫；拖曳移動由 win_start_drag 處理
     api._window = window
     window.events.closing += api.on_closing
+    try:  # 拖放檔案需要 pywebview 的 DOM 事件；沒有的舊版就不啟用（網址文字拖放由網頁自己處理，不受影響）
+        from webview.dom import DOMEventHandler
+        api._file_drop_ok = True
+    except Exception:  # noqa: BLE001
+        LOG.warning("This pywebview has no DOM events; dropping files is disabled")
+    loaded = getattr(window.events, "loaded", None)
+    if api._file_drop_ok and loaded is not None:
+        def register_drop(*_):
+            try:
+                window.dom.document.events.drop += DOMEventHandler(lambda e: api._on_dom_drop(e), True, True)
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("Failed registering drop handler: %s", exc)
+        loaded += register_drop
     for name in ("shown", "moved"):  # 視窗顯示與移到別的螢幕（或工作列位置變了）時，更新最大化範圍
         event = getattr(window.events, name, None)
         if event is not None:

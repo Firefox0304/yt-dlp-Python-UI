@@ -8,10 +8,10 @@
     python tools/make_release.py --requires-new-exe        # 這版必須換新的 exe：使用者端只會引導手動下載
 
 打包內容是「專案裡除了入口與使用者資料以外的所有東西」：
-  不打包：.git、config、Download、example、logs、backup、dist、build 等資料夾，
+  不打包：.git、config、Download、example、logs、backup、dist、build 等資料夾，根目錄的 .gitignore（開發用，使用者用不到），
           根目錄的 .exe／.pyw（入口、yt-dlp.exe、ffmpeg.exe）、.zip／.sha256（更新包本身）、
           根目錄的 manifest.json（更新包的清單檔，把更新包解壓到專案資料夾時會留下）、__pycache__、*.pyc
-  其餘全部打包（modules、web、locales、fonts、tests、tools、README.md、CHANGELOG.md、requirements.txt、.gitignore…）
+  其餘全部打包（modules、web、locales、fonts、tests、tools、README.md、CHANGELOG.md、requirements.txt…）
 如果有檔案不在使用者端的白名單內（modules/selfupdate.py 的 ALLOWED_*），會直接報錯並列出來，
 請用 --exclude 排除，或把它加進白名單；不會默默漏掉。
 
@@ -37,6 +37,8 @@ from modules import selfupdate  # noqa: E402
 FIXED_TIME = (2020, 1, 1, 0, 0, 0)  # 固定時間戳：同樣的內容永遠產生同樣的 zip（雜湊才能重現）
 
 # 根目錄底下不打包的資料夾／檔案（完全相符的名稱）
+# .gitignore 刻意不打包：它是開發用檔案，使用者用不到；而且 7.2.1 以前的使用者端白名單沒有它，
+# 收到含 .gitignore 的更新包會整包拒絕（「更新檔含有不允許的檔案（.gitignore）」），舊版使用者就無法自動更新。
 DEFAULT_EXCLUDES = (
     ".git", ".github", ".gitignore", ".vscode", ".idea", "build", "dist", "venv", ".venv",   # 開發與建置用
     "config", "Download", "example", "logs", "backup", "Python Download",       # 執行時自動產生的使用者資料

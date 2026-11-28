@@ -7,7 +7,7 @@ import threading
 from modules import logger, utils
 
 DEFAULT_CONFIG = {
-    "download_path": "Download",
+    "download_path": ["Download", "Download"],  # [預設資料夾, 變更值（主畫面目前記住的資料夾）]；還原用的預設值寫死在 DEFAULT_DOWNLOAD_DIR
     "last_format": "mp4",
     "last_quality": "預設",
     "cookie_browser": "無",
@@ -26,7 +26,31 @@ DEFAULT_CONFIG = {
     "concurrent_download": False,
     "concurrent_fragments": 4,
     "filename_template": "%(title)s.%(ext)s",
+    "clipboard_hint": True,  # 偵測剪貼簿裡的網址／Cookies 檔路徑，在欄位上顯示「快捷貼上」圖標
 }
+
+# 預設下載資料夾（相對於程式資料夾）。設定頁面的「還原」固定回到這個值，刻意不存進設定檔。
+DEFAULT_DOWNLOAD_DIR = "Download"
+
+
+def normalize_download_path(value):
+    """把 download_path 整理成 [預設資料夾, 變更值]。
+
+    舊版設定檔是單一字串（例如 "D:\\Videos"）：它是使用者上次記住的資料夾，所以變成 [預設, 該字串]。
+    清單長度不對、空白、不是字串時退回預設值。
+    """
+    default = DEFAULT_DOWNLOAD_DIR
+
+    def clean(item, fallback):
+        return item.strip() if isinstance(item, str) and item.strip() else fallback
+
+    if isinstance(value, str):
+        return [default, clean(value, default)]
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        first = clean(value[0], default)
+        return [first, clean(value[1], first)]
+    return [default, default]
+
 
 # 範例清單自動產生：settings.json 的 examplegeneration 沒有這一條、為 false 或空白時，啟動會產生 example/example.txt，
 # 成功後記成 true。刻意不放進 DEFAULT_CONFIG，所以預設的設定檔不會有這一條。
@@ -54,6 +78,7 @@ def load_or_init(path):
             if not isinstance(loaded, dict):
                 raise ValueError("settings.json 的最外層必須是物件")
             cfg = {**DEFAULT_CONFIG, **loaded}
+            cfg["download_path"] = normalize_download_path(loaded.get("download_path"))
             for key in DEPRECATED_KEYS:
                 cfg.pop(key, None)
             logger.get().info("Loaded config from %s", path)
@@ -66,6 +91,7 @@ def load_or_init(path):
             except OSError:
                 pass
     cfg = DEFAULT_CONFIG.copy()
+    cfg["download_path"] = list(DEFAULT_CONFIG["download_path"])  # 不要和模組裡的預設值共用同一個清單
     save(path, cfg)
     logger.get().info("Wrote default config to %s", path)
     return cfg

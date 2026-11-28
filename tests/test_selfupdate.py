@@ -679,12 +679,12 @@ class ApplyTests(TempCase):
 # --------------------------------------------------------------------------- #
 class ReleaseToolTests(TempCase):
     INCLUDED = ["modules/version.py", "modules/a.py", "web/index.html", "locales/en/strings.json", "fonts/a.ttf", "fonts/OFL.txt",
-                "tests/test_a.py", "tools/t.py", "README.md", "CHANGELOG.md", "requirements.txt", ".gitignore"]
+                "tests/test_a.py", "tools/t.py", "README.md", "CHANGELOG.md", "requirements.txt"]
     # 這些都不能被打包：使用者資料、入口、建置產物、版本控制
     EXCLUDED = ["modules/__pycache__/a.cpython-312.pyc", "config/settings.json", "Download/v.mp4", "example/e.txt",
                 "logs/l.log", ".git/config", "backup/v7.0.0-20200101-000000/modules/a.py", "dist/old.zip", "build/x/y.py",
                 "yt-dlp-Python-UI.exe", "yt-dlp-Python-UI.pyw", "yt-dlp.exe", "ffmpeg.exe", "Python Download/x.txt",
-                ".vscode/settings.json", "tests/__pycache__/t.pyc", "tools/leftover.pyc",
+                ".vscode/settings.json", "tests/__pycache__/t.pyc", "tools/leftover.pyc", ".gitignore",
                 "manifest.json", "yt-dlp-Python-UI-v9.9.8.zip", "yt-dlp-Python-UI-v9.9.8.zip.sha256", "old-backup.zip"]
 
     def make_project(self, version="9.9.9", changelog=None, extra=()):
@@ -800,8 +800,10 @@ class ReleaseToolTests(TempCase):
         manifest = selfupdate.extract_verified(zip_path, self.path("staging"), APP_VERSION)
         files = set(manifest["files"])
         for rel in ("modules/selfupdate.py", "tools/make_release.py", "tests/test_selfupdate.py", "web/app.js", "README.md",
-                    "CHANGELOG.md", "requirements.txt", ".gitignore", "fonts/NotoSansTC-Regular.ttf", "fonts/NotoSansTC-Bold.ttf"):
+                    "CHANGELOG.md", "requirements.txt", "fonts/NotoSansTC-Regular.ttf", "fonts/NotoSansTC-Bold.ttf"):
             self.assertIn(rel, files)
+        # .gitignore 刻意不打包（舊版使用者端的白名單沒有它，收到會整包拒絕；見 make_release.DEFAULT_EXCLUDES）
+        self.assertNotIn(".gitignore", files)
         self.assertFalse([f for f in files if f.startswith(("config/", "Download/", "example/", "logs/", ".git/", "backup/", "dist/"))])
         self.assertFalse([f for f in files if f.endswith((".exe", ".pyw", ".pyc"))])
         self.assertFalse([f for f in files if "__pycache__" in f])
