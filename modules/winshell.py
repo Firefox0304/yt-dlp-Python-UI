@@ -25,6 +25,10 @@ _WM_NCLBUTTONDOWN = 0x00A1
 _GWL_STYLE = -16
 _WS_MINIMIZEBOX = 0x00020000
 _WS_SYSMENU = 0x00080000
+_WS_MAXIMIZEBOX = 0x00010000
+_WS_THICKFRAME = 0x00040000
+_WM_SIZE = 0x0005
+_WM_NCCALCSIZE = 0x0083
 _SWP_FRAMECHANGED_FLAGS = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020  # NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED
 _SWP_MOVE_FLAGS = 0x0001 | 0x0004 | 0x0010  # NOSIZE | NOZORDER | NOACTIVATE
 _VK_LBUTTON = 0x01
@@ -64,6 +68,19 @@ def _wait_next_frame():
         time.sleep(0.004 - elapsed)
 
 
+class _MonitorInfo(ctypes.Structure):  # MONITORINFO：螢幕範圍、工作區各 4 個 long
+    _fields_ = [("cbSize", ctypes.c_uint), ("monitor", ctypes.c_long * 4),
+                ("work", ctypes.c_long * 4), ("flags", ctypes.c_uint)]
+
+
+def _clip_to_work_area(hwnd, lparam):
+    """最大化時把內容範圍限制在工作區，不蓋住工作列。"""
+    user32 = _user32()
+    info = _MonitorInfo(cbSize=ctypes.sizeof(_MonitorInfo))
+    if user32.GetMonitorInfoW(user32.MonitorFromWindow(hwnd, 2), ctypes.byref(info)):
+        (ctypes.c_long * 4).from_address(lparam)[:] = info.work[:]
+
+
 def _user32():
     """本程式專用的 user32（獨立載入、獨立設定參數型別），不去動 ctypes.windll.user32 那份共用物件，
     避免影響同行程內 pywebview 等其他程式碼的呼叫。"""
@@ -100,6 +117,12 @@ def _user32():
         u.IsIconic.restype = wintypes.BOOL
         u.FlashWindowEx.argtypes = [ctypes.POINTER(_FlashInfo)]
         u.FlashWindowEx.restype = wintypes.BOOL
+        u.SendMessageW.argtypes = u.PostMessageW.argtypes
+        u.SendMessageW.restype = ctypes.c_ssize_t
+        u.IsZoomed.argtypes = [wintypes.HWND]
+        u.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        u.MonitorFromWindow.restype = ctypes.c_void_p
+        u.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         _user32_private = u
     return _user32_private
 
@@ -205,7 +228,7 @@ class WindowMixin:
         """確保視窗有「最小化框」與系統選單樣式（沒有標題列樣式，畫面不變）。樣式被改回去時會補上。"""
         user32 = _user32()
         style = user32.GetWindowLongW(hwnd, _GWL_STYLE) & 0xFFFFFFFF
-        wanted = style | _WS_MINIMIZEBOX | _WS_SYSMENU
+        wanted = style | _WS_MINIMIZEBOX | _WS_SYSMENU | _WS_MAXIMIZEBOX | _WS_THICKFRAME  # 後兩個讓視窗貼齊生效
         if wanted == style:
             return False
         user32.SetWindowLongW(hwnd, _GWL_STYLE, ctypes.c_long(wanted).value)  # 要轉成有號數（WS_POPUP 是第 31 位元）
@@ -228,7 +251,7 @@ class WindowMixin:
     def _install_minimize_hook(self):
         """子類別化視窗程序：收到 WM_SYSCOMMAND／SC_MINIMIZE（點工作列圖示等）時，先播淡出動畫再最小化。
         其餘訊息原樣交還給原本的視窗程序；任何錯誤都放行，不影響視窗。"""
-        if not INTERCEPT_MINIMIZE or os.name != "nt" or self._window is None:
+        if os.name != "nt" or self._window is None:
             return
         try:
             import clr  # noqa: F401
@@ -246,12 +269,19 @@ class WindowMixin:
 
                 def proc(h, msg, wparam, lparam):
                     try:
-                        if msg == _WM_SYSCOMMAND and (wparam & 0xFFF0) == _SC_MINIMIZE and not self._allow_minimize:
+                        if INTERCEPT_MINIMIZE and msg == _WM_SYSCOMMAND and (wparam & 0xFFF0) == _SC_MINIMIZE and not self._allow_minimize:
                             if self._minimize_pending:
                                 return 0  # 動畫進行中，忽略重複的指令
                             self._minimize_pending = True
                             threading.Thread(target=self.win_minimize, daemon=True).start()
                             return 0
+                        if msg == _WM_NCCALCSIZE and wparam:  # 不讓系統邊框佔版面
+                            if user32.IsZoomed(h):
+                                _clip_to_work_area(h, lparam)
+                            return 0
+                        if msg == _WM_SIZE and wparam in (0, 2) and (wparam == 2) != self._maximized:
+                            self._maximized = wparam == 2  # 貼齊、拖曳等系統操作也要同步按鈕圖示
+                            threading.Thread(target=self._set_maximized, args=(self._maximized,), daemon=True).start()
                     except Exception:  # noqa: BLE001 — 出錯就放行
                         pass
                     return user32.CallWindowProcW(self._prev_wndproc, h, msg, wparam, lparam)
@@ -267,68 +297,36 @@ class WindowMixin:
 
     # ----------------------------------------------------------- 標題列拖曳（自己處理，不用 pywebview 的拖曳區）
     def win_start_drag(self):
-        """網頁在標題列按下滑鼠時呼叫；按住期間視窗跟著游標移動，放開就結束。"""
-        if os.name != "nt" or self._window is None or self._maximized or self._dragging:
+        """備援：網頁的 app-region 沒生效時，標題列按下會呼叫這裡，改由 UI 執行緒啟動 Windows 原生移動。"""
+        if os.name != "nt" or self._window is None:
             return False
         hwnd = self._hwnd()
         if not hwnd:
             return False
-        self._dragging = True
-        threading.Thread(target=self._drag_session, args=(hwnd,), daemon=True).start()
+        from System import Action
+
+        def move():
+            user32 = _user32()
+            user32.ReleaseCapture()  # 只能釋放自己執行緒的滑鼠捕捉，所以要在 UI 執行緒
+            user32.SendMessageW(hwnd, _WM_NCLBUTTONDOWN, _WM_NCLBUTTONDOWN_CAPTION, 0)
+
+        self._window.native.BeginInvoke(Action(move))
         return True
 
-    def _strip_min_style(self, hwnd):
-        """暫時拿掉最小化框／系統選單樣式（我推測有這兩個樣式時，系統不接手「標題列按下」的移動）。"""
-        user32 = _user32()
-        style = user32.GetWindowLongW(hwnd, _GWL_STYLE) & 0xFFFFFFFF
-        stripped = style & ~(_WS_MINIMIZEBOX | _WS_SYSMENU)
-        if stripped != style:
-            user32.SetWindowLongW(hwnd, _GWL_STYLE, ctypes.c_long(stripped).value)
-
-    def _drag_session(self, hwnd):
-        """一次拖曳：先試 Windows 原生移動；沒生效就自動改成自己逐幀移動，並記住往後都用自己的。"""
-        from ctypes import wintypes
-        user32 = _user32()
-        point, rect = wintypes.POINT(), wintypes.RECT()
-        mode, moved = "native" if self._native_ok else "manual", False
+    def _enable_app_region(self):
+        """在 WebView2 初始化完成時開啟 CSS app-region；失敗就靠 win_start_drag。"""
         try:
-            user32.GetCursorPos(ctypes.byref(point))
-            user32.GetWindowRect(hwnd, ctypes.byref(rect))
-            start_x, start_y, win_x, win_y = point.x, point.y, rect.left, rect.top
-            if mode == "native":
-                self._strip_min_style(hwnd)
-                user32.ReleaseCapture()
-                user32.PostMessageW(hwnd, _WM_NCLBUTTONDOWN, _WM_NCLBUTTONDOWN_CAPTION, 0)
-            probe_since = None
-            while user32.GetAsyncKeyState(_VK_LBUTTON) & 0x8000:
-                user32.GetCursorPos(ctypes.byref(point))
-                dx, dy = point.x - start_x, point.y - start_y
-                if mode == "native":
-                    user32.GetWindowRect(hwnd, ctypes.byref(rect))
-                    if (rect.left, rect.top) != (win_x, win_y):
-                        moved = True  # 視窗位置變了：原生移動有生效，之後只要等放開
-                    elif not moved and max(abs(dx), abs(dy)) >= _NATIVE_PROBE_PX:
-                        probe_since = probe_since or time.monotonic()
-                        if time.monotonic() - probe_since > _NATIVE_PROBE_SECONDS:
-                            LOG.warning("native window drag had no effect; using manual drag from now on")
-                            self._native_ok = False
-                            mode, moved = "manual", False
-                    time.sleep(0.01)
-                    continue
-                if not moved and abs(dx) < _DRAG_THRESHOLD and abs(dy) < _DRAG_THRESHOLD:
-                    time.sleep(0.008)
-                    continue
-                moved = True
-                user32.SetWindowPos(hwnd, None, win_x + dx, win_y + dy, 0, 0, _SWP_MOVE_FLAGS)
-                _wait_next_frame()
+            view = self._window.native.webview
+
+            def enable(*_):
+                try:
+                    view.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = True
+                except Exception as exc:  # noqa: BLE001
+                    LOG.warning("app-region unsupported: %s", exc)
+
+            view.CoreWebView2InitializationCompleted += enable
         except Exception as exc:  # noqa: BLE001
-            LOG.warning("drag failed: %s", exc)
-        finally:
-            try:
-                self._apply_min_style(hwnd)  # 拖曳結束，把最小化框／系統選單樣式補回去
-            except Exception as exc:  # noqa: BLE001
-                LOG.warning("restore window style after drag failed: %s", exc)
-            self._dragging = False
+            LOG.warning("enable app-region failed: %s", exc)
 
     # ----------------------------------------------------------- 最小化／還原動畫
     def _set_opacity(self, value):
@@ -383,7 +381,7 @@ class WindowMixin:
                     iconic = bool(user32.IsIconic(hwnd))
                     failures = 0
                     tick += 1
-                    if tick % 5 == 0 and not iconic and not self._dragging:  # 每 0.5 秒確認一次樣式有沒有被 WinForms 改回去
+                    if tick % 5 == 0 and not iconic:  # 每 0.5 秒確認一次樣式有沒有被 WinForms 改回去
                         self._apply_min_style(hwnd)
                         if hwnd != self._hooked_hwnd:  # 視窗控制代碼重建過，重新掛上攔截
                             self._install_minimize_hook()

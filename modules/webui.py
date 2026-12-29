@@ -872,6 +872,9 @@ def main(base_dir):
         js_api=api, width=1120, height=1040, min_size=(900, 680),
         frameless=True, easy_drag=False, resizable=True)  # 標題列由網頁自己畫；拖曳移動由 win_start_drag 處理
     api._window = window
+    before_show = getattr(window.events, "before_show", None)
+    if before_show is not None:
+        before_show += lambda *_: api._enable_app_region()
     window.events.closing += api.on_closing
     try:  # 拖放檔案需要 pywebview 的 DOM 事件；沒有的舊版就不啟用（網址文字拖放由網頁自己處理，不受影響）
         from webview.dom import DOMEventHandler
@@ -892,7 +895,7 @@ def main(base_dir):
             event += (lambda *_: api._apply_work_area_throttled())
     shown = getattr(window.events, "shown", None)
     if shown is not None:  # 視窗建立後補上最小化框，Win+M 才會處理這個無邊框視窗
-        shown += (lambda *_: (api._enable_minimize_box(), api._install_minimize_hook(), api._start_minimize_watcher()))
+        shown += (lambda *_: (api._install_minimize_hook(), api._enable_minimize_box(), api._start_minimize_watcher()))
     # 視窗顯示後才開始檢查缺少的程式與更新（沒有 shown 事件的舊版 pywebview 改用 loaded）
     trigger = shown if shown is not None else getattr(window.events, "loaded", None)
     if trigger is not None:

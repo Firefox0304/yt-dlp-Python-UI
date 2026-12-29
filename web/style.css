@@ -239,3 +239,20 @@ select:disabled{opacity:.4;cursor:not-allowed}
 .md pre{margin:8px 0;padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);overflow:auto}
 .md pre code{padding:0;background:none;white-space:pre}
 .md a{color:var(--accent);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+
+/* 原生標題列：拖曳區與 Argus 樣式的視窗按鈕（46×32、靠右上角） */
+.drag{app-region:drag}
+.titlebar{padding-right:0}
+.wc{align-self:stretch;gap:0}
+.wc .wbtn{width:46px;height:100%;border-radius:0}
+.app[data-max="1"]{border-width:0}  /* 最大化時讓關閉鈕真正貼到螢幕角落 */
+.wc #wclose:hover{background:#c42b1c;color:#fff}
+
+/* 標題列 48px：所有元件上下置中，空白處可拖曳 */
+.titlebar{box-sizing:border-box;height:48px;app-region:drag}
+.titlebar button,.titlebar .langbox,.titlebar .seg{app-region:no-drag}
+.titlebar .langsel{height:28px}
+.titlebar .gear{width:28px;height:28px}
+.titlebar .seg{padding:2px}
+.titlebar .seg i{top:2px;bottom:2px;left:2px;width:calc((100% - 4px)/3)}
+.titlebar .seg button{padding:0 12px;line-height:22px}

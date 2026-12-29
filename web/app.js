@@ -49,14 +49,14 @@ $("wclose").onclick=()=>{if(!api()||closing)return;closing=true;app.style.remove
 // 標題列拖曳視窗由 Python 處理（不用 pywebview 的拖曳區）；最大化時不拖曳（要移動請先還原）
 // 原生移動迴圈會吃掉放開滑鼠的事件，dblclick 不可靠，所以雙擊改用兩次「按下」的間隔自己判斷（DBL_MS 毫秒內）
 const DBL_MS=160;let lastDown={t:0,x:0,y:0};
-$("drag").onmousedown=e=>{
-  if(e.button!==0||!api())return;
+document.querySelector(".titlebar").onmousedown=e=>{
+  if(e.button!==0||!api()||e.target.closest("button,.langbox,.seg"))return;
   e.preventDefault();
   const now=performance.now();
   if(now-lastDown.t<=DBL_MS&&Math.abs(e.screenX-lastDown.x)<=4&&Math.abs(e.screenY-lastDown.y)<=4){
     lastDown.t=0;api().win_toggle_maximize();return}  // 雙擊：最大化／還原，不啟動拖曳
   lastDown={t:now,x:e.screenX,y:e.screenY};
-  if(app.dataset.max!=="1")api().win_start_drag()};
+  api().win_start_drag()};
 document.querySelectorAll(".rs").forEach(h=>h.onmousedown=e=>{e.preventDefault();api()&&api().win_start_resize(h.dataset.e)});
 
 /* ---------- 小工具 ---------- */
